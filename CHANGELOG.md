@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.1] - 2026-12-25
+
+### Documentation
+
+- README: one install section pointing at the current version, and a version history.
+
 ## 0.3.0
 
 - The licence is MIT everywhere. `LICENSE` already said so; `Cargo.toml` and the README said Apache-2.0.
