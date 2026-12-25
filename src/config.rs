@@ -7,7 +7,7 @@ pub struct Config {
     pub node_id: String,
     /// PLATO server URL.
     pub plato_url: String,
-    /// HTTP server bind address.
+    /// HTTP server bind address. Anything but this machine needs a token.
     pub bind_addr: String,
     /// HTTP server port.
     pub port: u16,
@@ -30,7 +30,7 @@ impl Default for Config {
         Config {
             node_id: format!("edge-{}", hostname_or_default()),
             plato_url: "http://localhost:8080".into(),
-            bind_addr: "0.0.0.0".into(),
+            bind_addr: "127.0.0.1".into(),
             port: 9090,
             sync_interval_secs: 300,
             max_steps: 1_000_000,
@@ -83,6 +83,47 @@ impl Config {
     /// Load config: tries environment variables (with defaults).
     pub fn load() -> Self {
         Config::load_from_env()
+    }
+}
+
+/// The shortest token that is accepted.
+pub const TOKEN_LENGTH: usize = 16;
+
+/// The token for the HTTP server. It is not part of [`Config`], so that printing
+/// the settings cannot show it.
+///
+/// No token is fine as long as only this machine can reach the server.
+pub fn check_token(bind_addr: &str, token: Option<String>) -> Result<Option<String>, String> {
+    let token = token.filter(|t| !t.is_empty());
+    match &token {
+        Some(t) if t.len() < TOKEN_LENGTH || !t.bytes().all(|b| b.is_ascii_graphic()) => {
+            Err(format!(
+                "FLUX_TOKEN needs at least {TOKEN_LENGTH} visible ASCII characters, without spaces"
+            ))
+        }
+        None if !is_this_machine(bind_addr) => Err(format!(
+            "FLUX_BIND_ADDR {bind_addr} can be reached from other machines, so set FLUX_TOKEN"
+        )),
+        _ => Ok(token),
+    }
+}
+
+fn is_this_machine(bind_addr: &str) -> bool {
+    let ip: Result<std::net::IpAddr, _> = bind_addr.trim_matches(['[', ']']).parse();
+    bind_addr == "localhost" || ip.is_ok_and(|ip| ip.is_loopback())
+}
+
+/// An address for the log: without user, password and query.
+pub fn for_the_log(url: &str) -> String {
+    match reqwest::Url::parse(url) {
+        Ok(mut url) if url.has_host() => {
+            let _ = url.set_username("");
+            let _ = url.set_password(None);
+            url.set_query(None);
+            url.set_fragment(None);
+            url.into()
+        }
+        _ => "(not a web address)".into(),
     }
 }
 

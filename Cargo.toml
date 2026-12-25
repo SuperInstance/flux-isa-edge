@@ -1,6 +1,6 @@
 [package]
 name = "flux-isa-edge"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 authors = ["Casey Digennaro <casey@superinstance.com>"]
 description = "Async FLUX ISA runtime for fleet edge nodes — Jetson Xavier/Orin with networking, PLATO sync, and sensor pipelines"
@@ -18,6 +18,5 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 axum = { version = "0.7", features = ["ws"] }
 tower = "0.5"
-tower-http = { version = "0.5", features = ["cors"] }
 thiserror = "1"
 reqwest = { version = "0.12", features = ["json"] }

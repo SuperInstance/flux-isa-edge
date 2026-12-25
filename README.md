@@ -69,6 +69,18 @@ FLUX_PORT=9090 \
 cargo run --release
 ```
 
+### Reach it from other machines
+
+By default only this machine can reach the server. To open it to the network, give it a token. Without one it refuses to start.
+
+```bash
+export FLUX_TOKEN=$(openssl rand -hex 24)
+FLUX_BIND_ADDR=0.0.0.0 cargo run --release
+curl -H "Authorization: Bearer $FLUX_TOKEN" http://edge-node:9090/status
+```
+
+The server speaks plain HTTP, so a token can be read by whoever can listen in on the network. Outside a network you trust, put it behind a proxy with TLS or a VPN.
+
 ## API
 
 ### POST /execute
@@ -110,7 +122,8 @@ A placeholder. It echoes text messages back and sends no sensor data yet.
 |----------|---------|-------------|
 | `FLUX_NODE_ID` | `edge-{hostname}` | Node identifier |
 | `FLUX_PLATO_URL` | `http://localhost:8080` | PLATO server URL |
-| `FLUX_BIND_ADDR` | `0.0.0.0` | HTTP bind address |
+| `FLUX_BIND_ADDR` | `127.0.0.1` | HTTP bind address. With any other than this machine's own, `FLUX_TOKEN` is required |
+| `FLUX_TOKEN` | none | At least 16 characters. When set, every request but `/health` needs `Authorization: Bearer <token>` |
 | `FLUX_PORT` | `9090` | HTTP port |
 | `FLUX_SYNC_INTERVAL` | `300` | PLATO sync interval (seconds) |
 | `FLUX_MAX_STEPS` | `1000000` | VM execution step limit |
