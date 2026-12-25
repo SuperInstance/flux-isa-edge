@@ -86,7 +86,16 @@ async fn execute_handler(
     State(state): State<SharedState>,
     Json(req): Json<ExecuteRequest>,
 ) -> impl IntoResponse {
-    let limits = req.limits.unwrap_or_else(|| state.vm_limits.clone());
+    // A request may lower the server's limits, not raise them.
+    let server = &state.vm_limits;
+    let limits = match req.limits {
+        Some(asked) => ExecutionLimits {
+            max_steps: asked.max_steps.min(server.max_steps),
+            max_time: asked.max_time.min(server.max_time),
+            max_stack_depth: asked.max_stack_depth.min(server.max_stack_depth),
+        },
+        None => server.clone(),
+    };
     let mut vm = Vm::new(limits);
     vm.push_inputs(&req.inputs);
 

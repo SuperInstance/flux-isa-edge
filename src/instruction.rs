@@ -45,7 +45,11 @@ impl Instruction {
         if bytes.len() < 2 {
             return None;
         }
-        let has_operand = bytes[1] != 0;
+        let has_operand = match bytes[1] {
+            0 => false,
+            1 => true,
+            _ => return None,
+        };
         if has_operand {
             if bytes.len() < 10 {
                 return None;

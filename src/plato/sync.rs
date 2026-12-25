@@ -88,6 +88,12 @@ impl PlatoCache {
     }
 }
 
+impl Default for PlatoCache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Background sync task handle.
 pub struct SyncHandle {
     shutdown: tokio::sync::watch::Sender<bool>,
@@ -109,7 +115,14 @@ pub fn start_background_sync(
     let (tx, mut rx) = tokio::sync::watch::channel(false);
 
     tokio::spawn(async move {
-        let mut interval = tokio::time::interval(config.sync_interval);
+        if config.offline_mode {
+            tracing::info!("offline mode: not contacting PLATO");
+            let _ = rx.changed().await;
+            return;
+        }
+        // `interval` panics on zero, which would end syncing without a word.
+        let period = config.sync_interval.max(Duration::from_secs(1));
+        let mut interval = tokio::time::interval(period);
         loop {
             tokio::select! {
                 _ = interval.tick() => {

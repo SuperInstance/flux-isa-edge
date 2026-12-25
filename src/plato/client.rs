@@ -159,7 +159,8 @@ impl PlatoClient {
             .http
             .get(format!("{}/health", self.config.url))
             .send()
-            .await?;
+            .await?
+            .error_for_status()?;
         resp.json::<HealthResponse>()
             .await
             .map_err(PlatoError::from)
