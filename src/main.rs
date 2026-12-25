@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use flux_isa_edge::config::Config;
+use flux_isa_edge::config::{check_token, for_the_log, Config};
 use flux_isa_edge::plato::client::{PlatoClient, PlatoConfig};
 use flux_isa_edge::plato::sync::{start_background_sync, PlatoCache, SyncConfig};
 use flux_isa_edge::sensor::pipeline::{Pipeline, PipelineConfig, ViolationPolicy};
@@ -25,6 +25,14 @@ async fn main() {
     let config = Config::load();
     tracing::info!(node_id = %config.node_id, "starting flux-isa-edge");
 
+    let token = match check_token(&config.bind_addr, std::env::var("FLUX_TOKEN").ok()) {
+        Ok(token) => token,
+        Err(why) => {
+            tracing::error!("not starting: {why}");
+            std::process::exit(2);
+        }
+    };
+
     // ── Execution limits ───────────────────────────
     let vm_limits = ExecutionLimits {
         max_steps: config.max_steps,
@@ -40,7 +48,7 @@ async fn main() {
 
     let plato_client = match PlatoClient::connect(plato_config.clone()).await {
         Ok(client) => {
-            tracing::info!(url = %config.plato_url, "connected to PLATO");
+            tracing::info!(url = %for_the_log(&config.plato_url), "connected to PLATO");
             client
         }
         Err(e) => {
@@ -113,12 +121,15 @@ async fn main() {
         node_id: config.node_id.clone(),
     };
 
-    let app = server::build_router(state);
+    let mut app = server::build_router(state);
+    if let Some(token) = &token {
+        app = server::require_token(app, token);
+    }
     let addr = format!("{}:{}", config.bind_addr, config.port);
     let listener = tokio::net::TcpListener::bind(&addr)
         .await
         .expect("failed to bind");
-    tracing::info!(%addr, "HTTP server listening");
+    tracing::info!(%addr, token = token.is_some(), "HTTP server listening");
 
     // ── Graceful shutdown ──────────────────────────
     let server_shutdown = shutdown_rx.clone();

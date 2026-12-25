@@ -3,9 +3,11 @@ use crate::vm::{ExecutionLimits, Vm};
 use axum::{
     extract::{
         ws::{Message, WebSocket},
-        State, WebSocketUpgrade,
+        Request, State, WebSocketUpgrade,
     },
-    response::IntoResponse,
+    http::{header, StatusCode},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
 };
@@ -13,7 +15,6 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::RwLock;
-use tower_http::cors::CorsLayer;
 
 /// Shared server state.
 #[derive(Clone)]
@@ -68,7 +69,10 @@ pub struct HealthResponse {
     pub node_id: String,
 }
 
-/// Build the Axum router.
+/// Build the Axum router. It answers everyone who can reach it: put
+/// [`require_token`] around it unless only this machine can.
+///
+/// It sends no CORS headers, so pages from other sites cannot read the answers.
 pub fn build_router(state: AppState) -> Router {
     Router::new()
         .route("/execute", post(execute_handler))
@@ -76,8 +80,32 @@ pub fn build_router(state: AppState) -> Router {
         .route("/status", get(status_handler))
         .route("/health", get(health_handler))
         .route("/stream", get(ws_stream_handler))
-        .layer(CorsLayer::permissive())
         .with_state(Arc::new(state))
+}
+
+/// Ask for `Authorization: Bearer <token>` on everything but `/health`.
+pub fn require_token(router: Router, token: &str) -> Router {
+    let wanted: Arc<str> = format!("Bearer {token}").into();
+    router.layer(middleware::from_fn(move |request: Request, next: Next| {
+        let wanted = wanted.clone();
+        async move { check_token(&wanted, request, next).await }
+    }))
+}
+
+async fn check_token(wanted: &str, request: Request, next: Next) -> Response {
+    let sent = request.headers().get(header::AUTHORIZATION);
+    let sent = sent.map_or(&b""[..], |value| value.as_bytes());
+    if request.uri().path() == "/health" || same(sent, wanted.as_bytes()) {
+        next.run(request).await
+    } else {
+        let ask = [(header::WWW_AUTHENTICATE, "Bearer")];
+        (StatusCode::UNAUTHORIZED, ask).into_response()
+    }
+}
+
+/// Compare without telling by the time it takes how much was right.
+fn same(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0, |all, (x, y)| all | (x ^ y)) == 0
 }
 
 type SharedState = Arc<AppState>;

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.0
+
+**The server is closed by default. If other machines use yours, set two variables:** `FLUX_BIND_ADDR=0.0.0.0` and `FLUX_TOKEN`.
+
+- It listens on this machine only (`127.0.0.1`). It used to listen on every network.
+- `FLUX_TOKEN` asks for `Authorization: Bearer <token>` on everything but `/health`. On an address that other machines can reach, the server does not start without it.
+- It no longer allows pages from every website to call it (CORS).
+- The log shows the PLATO address without user, password and query.
+
 ## 0.2.0
 
 Sonar:
