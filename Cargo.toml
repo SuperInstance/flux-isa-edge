@@ -4,8 +4,8 @@ version = "0.3.0"
 edition = "2021"
 authors = ["Casey Digennaro <casey@superinstance.com>"]
 description = "Async FLUX ISA runtime for fleet edge nodes — Jetson Xavier/Orin with networking, PLATO sync, and sensor pipelines"
-license = "Apache-2.0"
-repository = "https://github.com/SuperInstance/forgemaster"
+license = "MIT"
+repository = "https://github.com/SuperInstance/flux-isa-edge"
 keywords = ["flux", "edge", "jetson", "async", "fleet"]
 categories = ["algorithms", "asynchronous", "hardware-support", "science"]
 

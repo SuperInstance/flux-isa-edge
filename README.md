@@ -192,4 +192,4 @@ cargo clippy --all-targets -- -D warnings
 
 ## License
 
-Apache-2.0 — [SuperInstance](https://github.com/SuperInstance/forgemaster)
+MIT, see [LICENSE](LICENSE). (Version 0.1.0 on crates.io was published under Apache-2.0 and stays so.)
