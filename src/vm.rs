@@ -457,6 +457,6 @@ impl Vm {
 
     /// Drain the stack.
     pub fn drain_stack(&mut self) -> Vec<f64> {
-        self.stack.drain(..).collect()
+        std::mem::take(&mut self.stack)
     }
 }
