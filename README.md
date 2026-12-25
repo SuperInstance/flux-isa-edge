@@ -123,7 +123,7 @@ A placeholder. It echoes text messages back and sends no sensor data yet.
 
 ### Built-in: Sonar
 - **Mackenzie 1981** sound speed equation
-- A rough absorption estimate. It is **not** the Francois-Garrison 1982 model, despite the function's name: at 50 kHz, 10 °C, 35 PSU and 100 m it gives 2.6 dB/km where the full formula gives about 15. Do not rely on it
+- Francois-Garrison 1982 absorption (dB/km, pH 8), checked against a second formula: within 11% from 1 kHz to 1 MHz
 - Physical bounds validation compiled to FLUX bytecode at init
 - Configurable depth, temperature, salinity, frequency
 

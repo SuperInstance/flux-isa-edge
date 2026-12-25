@@ -2,6 +2,10 @@
 
 ## 0.2.0
 
+Sonar:
+
+- **Sound absorption is now the Francois-Garrison 1982 formula.** The old one carried that name but was something else, and gave about a sixth of the true value at 50 kHz. If you set a range or a power by it, work it out again.
+
 Constraints and broken sensors:
 
 - **ASSERT fails on "not a number".** It used to pass, because NaN != 0.
