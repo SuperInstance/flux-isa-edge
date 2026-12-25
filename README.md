@@ -2,6 +2,32 @@
 
 **Async FLUX ISA runtime for fleet edge nodes** — Jetson Xavier / AGX Orin with networking, PLATO sync, and sensor pipelines.
 
+## Install
+
+```sh
+cargo add flux-isa-edge
+```
+
+or in Cargo.toml:
+
+```toml
+[dependencies]
+flux-isa-edge = "0.4.0"
+```
+
+Latest release: **0.4.0** — [docs.rs](https://docs.rs/flux-isa-edge) · [source](https://github.com/SuperInstance/flux-isa-edge) · [CHANGELOG](CHANGELOG.md)
+
+## Version history
+
+| Version | Released | What changed |
+|---|---|---|
+| 0.4.0 | see crates.io | An envelope that says which FLUX version a program is for. |
+| 0.3.1 | 2026-12-25 | Released 2026-12-25. |
+| 0.3.0 | 2026-12-25 | The licence is MIT everywhere. `LICENSE` already said so; `Cargo.toml` and the README said Apache-2.0. **The server is closed by default. If |
+| 0.1.0 | 2026-05-03 | Released 2026-05-03. |
+
+
+
 ## Architecture
 
 ```
