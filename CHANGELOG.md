@@ -2,6 +2,8 @@
 
 ## 0.3.0
 
+- The licence is MIT everywhere. `LICENSE` already said so; `Cargo.toml` and the README said Apache-2.0.
+
 **The server is closed by default. If other machines use yours, set two variables:** `FLUX_BIND_ADDR=0.0.0.0` and `FLUX_TOKEN`.
 
 - It listens on this machine only (`127.0.0.1`). It used to listen on every network.
