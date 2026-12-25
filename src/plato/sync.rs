@@ -1,10 +1,10 @@
+use super::client::{PlatoClient, Tile};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
-use serde::{Deserialize, Serialize};
 use tokio::sync::RwLock;
 use uuid::Uuid;
-use super::client::{PlatoClient, Tile};
 
 /// Local cache configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -69,7 +69,10 @@ impl PlatoCache {
     /// Query cached tiles in a room.
     pub async fn query_room(&self, room: &str) -> Vec<Tile> {
         let tiles = self.tiles.read().await;
-        tiles.get(room).map(|m| m.values().cloned().collect()).unwrap_or_default()
+        tiles
+            .get(room)
+            .map(|m| m.values().cloned().collect())
+            .unwrap_or_default()
     }
 
     /// Get pending tiles (those created offline).
@@ -82,6 +85,12 @@ impl PlatoCache {
     pub async fn total_cached(&self) -> usize {
         let tiles = self.tiles.read().await;
         tiles.values().map(|m| m.len()).sum()
+    }
+}
+
+impl Default for PlatoCache {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -106,7 +115,14 @@ pub fn start_background_sync(
     let (tx, mut rx) = tokio::sync::watch::channel(false);
 
     tokio::spawn(async move {
-        let mut interval = tokio::time::interval(config.sync_interval);
+        if config.offline_mode {
+            tracing::info!("offline mode: not contacting PLATO");
+            let _ = rx.changed().await;
+            return;
+        }
+        // `interval` panics on zero, which would end syncing without a word.
+        let period = config.sync_interval.max(Duration::from_secs(1));
+        let mut interval = tokio::time::interval(period);
         loop {
             tokio::select! {
                 _ = interval.tick() => {

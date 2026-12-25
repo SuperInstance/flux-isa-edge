@@ -1,9 +1,9 @@
-use std::time::Duration;
-use serde::{Deserialize, Serialize};
-use tokio::sync::mpsc;
-use uuid::Uuid;
 use crate::bytecode::{Bytecode, ExecutionResult};
 use crate::vm::{ExecutionLimits, Vm};
+use serde::{Deserialize, Serialize};
+use std::time::Duration;
+use tokio::sync::mpsc;
+use uuid::Uuid;
 
 /// Source of sensor data.
 pub trait SensorSource: Send + Sync + 'static {
@@ -80,7 +80,12 @@ impl<S: SensorSource> Pipeline<S> {
         config: PipelineConfig,
         vm_limits: ExecutionLimits,
     ) -> Self {
-        Pipeline { sensor, bytecode, config, vm_limits }
+        Pipeline {
+            sensor,
+            bytecode,
+            config,
+            vm_limits,
+        }
     }
 
     /// Run the pipeline, sending results to the provided channel.
@@ -103,8 +108,16 @@ impl<S: SensorSource> Pipeline<S> {
                     batch_buf.extend(readings);
 
                     if batch_buf.len() >= self.config.batch_size {
-                        self.process_batch(&mut vm, &batch_buf, &tx).await;
+                        let passed = self.process_batch(&mut vm, &batch_buf, &tx).await;
                         batch_buf.clear();
+                        let halt = matches!(self.config.violation_policy, ViolationPolicy::Halt);
+                        if !passed && halt {
+                            tracing::warn!(
+                                sensor = self.sensor.sensor_name(),
+                                "pipeline halted on a violation"
+                            );
+                            return;
+                        }
                     }
                 }
             }
@@ -116,17 +129,15 @@ impl<S: SensorSource> Pipeline<S> {
         }
     }
 
+    /// Returns whether the batch passed.
     async fn process_batch(
         &self,
         vm: &mut Vm,
         readings: &[f64],
         tx: &mpsc::Sender<PipelineResult>,
-    ) {
+    ) -> bool {
         let batch_id = Uuid::new_v4();
-        vm.reset();
-        vm.push_inputs(readings);
-
-        let execution = vm.execute(&self.bytecode).await;
+        let execution = self.check_all(vm, readings).await;
         let passed = execution.success && execution.violations == 0;
 
         let result = PipelineResult {
@@ -139,5 +150,32 @@ impl<S: SensorSource> Pipeline<S> {
         if tx.send(result).await.is_err() {
             tracing::warn!("pipeline result channel closed");
         }
+        passed
+    }
+
+    /// Run the program over the batch. A program that reads with `INPUT` is
+    /// run again until every reading has been read, or one run fails.
+    async fn check_all(&self, vm: &mut Vm, mut rest: &[f64]) -> ExecutionResult {
+        vm.reset();
+        vm.push_inputs(rest);
+        let mut total = vm.execute(&self.bytecode).await;
+
+        while total.success && vm.inputs_read() > 0 && vm.inputs_read() < rest.len() {
+            rest = &rest[vm.inputs_read()..];
+            vm.reset();
+            vm.push_inputs(rest);
+            let next = vm.execute(&self.bytecode).await;
+            total.success = next.success;
+            total.error = next.error;
+            total.final_stack = next.final_stack;
+            total.steps_executed += next.steps_executed;
+            total.constraint_checks += next.constraint_checks;
+            total.violations += next.violations;
+            total.elapsed_ms += next.elapsed_ms;
+        }
+        if total.elapsed_ms > 0.0 {
+            total.instructions_per_sec = total.steps_executed as f64 / (total.elapsed_ms / 1000.0);
+        }
+        total
     }
 }

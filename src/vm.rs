@@ -1,8 +1,8 @@
-use std::time::{Duration, Instant};
-use serde::{Deserialize, Serialize};
 use crate::bytecode::{Bytecode, ExecutionResult};
 use crate::instruction::Instruction;
 use crate::opcode::OpCode;
+use serde::{Deserialize, Serialize};
+use std::time::{Duration, Instant};
 
 /// Execution limits to prevent runaway programs.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -47,11 +47,41 @@ pub enum HaltReason {
     InvalidInstruction(String),
 }
 
+/// The result of a comparison or logic opcode. "Not a number" stays "not a
+/// number", so that `ASSERT` fails on it even after a `NOT`.
+fn truth(a: f64, b: f64, f: impl Fn(f64, f64) -> bool) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        f64::NAN
+    } else if f(a, b) {
+        1.0
+    } else {
+        0.0
+    }
+}
+
+/// A number used as a memory address or a jump target, if it is below `len`.
+fn index(x: Option<f64>, len: usize, what: OpCode) -> Result<usize, HaltReason> {
+    match x {
+        Some(x) if x >= 0.0 && x < len as f64 => Ok(x as usize),
+        Some(x) => Err(HaltReason::InvalidInstruction(format!(
+            "{what}: {x} out of range"
+        ))),
+        None => Err(missing(what)),
+    }
+}
+
+fn missing(what: OpCode) -> HaltReason {
+    HaltReason::InvalidInstruction(format!("{what}: no operand"))
+}
+
 /// The async-aware FLUX virtual machine.
 pub struct Vm {
     stack: Vec<f64>,
     memory: Vec<f64>,
     call_stack: Vec<usize>,
+    /// Values given to `push_inputs` for the next run.
+    inputs: Vec<f64>,
+    inputs_read: usize,
     limits: ExecutionLimits,
     steps: u64,
     constraint_checks: u64,
@@ -67,6 +97,8 @@ impl Vm {
             stack: Vec::with_capacity(256),
             memory: vec![0.0; 256],
             call_stack: Vec::new(),
+            inputs: Vec::new(),
+            inputs_read: 0,
             limits,
             steps: 0,
             constraint_checks: 0,
@@ -91,15 +123,26 @@ impl Vm {
             stack_depth: self.stack.len(),
             memory_slots_used: self.memory.iter().filter(|v| **v != 0.0).count(),
             elapsed_ms,
-            instructions_per_sec: if elapsed > 0.0 { self.steps as f64 / elapsed } else { 0.0 },
+            instructions_per_sec: if elapsed > 0.0 {
+                self.steps as f64 / elapsed
+            } else {
+                0.0
+            },
         }
     }
 
-    /// Reset VM state for a new execution.
+    /// How many inputs `INPUT` read in the last run.
+    pub fn inputs_read(&self) -> usize {
+        self.inputs_read
+    }
+
+    /// Reset VM state for a new execution, and drop any pending inputs.
     pub fn reset(&mut self) {
+        self.inputs.clear();
         self.stack.clear();
         self.memory.iter_mut().for_each(|m| *m = 0.0);
         self.call_stack.clear();
+        self.inputs_read = 0;
         self.steps = 0;
         self.constraint_checks = 0;
         self.violations = 0;
@@ -108,24 +151,36 @@ impl Vm {
 
     /// Execute a bytecode program asynchronously, yielding to the runtime periodically.
     pub async fn execute(&mut self, bytecode: &Bytecode) -> ExecutionResult {
+        // Inputs are for this run only.
+        let inputs = std::mem::take(&mut self.inputs);
         self.reset();
+        self.inputs = inputs;
         let id = bytecode.id;
-        let deadline = self.start + self.limits.max_time;
+        // `None` when the limit is too far off to represent.
+        let deadline = self.start.checked_add(self.limits.max_time);
+        // They start on the stack, and `INPUT` reads them in order.
+        let fits = self.inputs.len() <= self.limits.max_stack_depth;
+        if fits {
+            self.stack.extend_from_slice(&self.inputs);
+        }
 
         let mut pc: usize = 0;
         let halt_reason = loop {
+            if !fits {
+                break HaltReason::StackOverflow;
+            }
             if pc >= bytecode.instructions.len() {
                 break HaltReason::Normal;
             }
             if self.steps >= self.limits.max_steps {
                 break HaltReason::MaxStepsExceeded;
             }
-            if Instant::now() > deadline {
+            if deadline.is_some_and(|d| Instant::now() > d) {
                 break HaltReason::Timeout;
             }
 
             // Cooperative yield every N steps.
-            if self.steps > 0 && self.steps % self.yield_every == 0 {
+            if self.steps > 0 && self.steps.checked_rem(self.yield_every) == Some(0) {
                 tokio::task::yield_now().await;
             }
 
@@ -140,6 +195,8 @@ impl Vm {
             }
             self.steps += 1;
         };
+
+        self.inputs.clear();
 
         let elapsed_ms = self.start.elapsed().as_secs_f64() * 1000.0;
         let ips = if elapsed_ms > 0.0 {
@@ -158,7 +215,11 @@ impl Vm {
             violations: self.violations,
             elapsed_ms,
             instructions_per_sec: ips,
-            error: if success { None } else { Some(format!("{:?}", halt_reason)) },
+            error: if success {
+                None
+            } else {
+                Some(format!("{:?}", halt_reason))
+            },
         }
     }
 
@@ -172,11 +233,7 @@ impl Vm {
         match instr.opcode {
             // ── Stack ────────────────────────────
             OpCode::Push => {
-                let v = instr.operand.unwrap_or(0.0);
-                if self.stack.len() >= self.limits.max_stack_depth {
-                    return Err(HaltReason::StackOverflow);
-                }
-                self.stack.push(v);
+                self.push(instr.operand.ok_or_else(|| missing(instr.opcode))?)?;
             }
             OpCode::Pop => {
                 if self.stack.pop().is_none() {
@@ -184,14 +241,8 @@ impl Vm {
                 }
             }
             OpCode::Dup => {
-                if self.stack.is_empty() {
-                    return Err(HaltReason::StackUnderflow);
-                }
-                let v = *self.stack.last().unwrap();
-                if self.stack.len() >= self.limits.max_stack_depth {
-                    return Err(HaltReason::StackOverflow);
-                }
-                self.stack.push(v);
+                let v = *self.stack.last().ok_or(HaltReason::StackUnderflow)?;
+                self.push(v)?;
             }
             OpCode::Swap => {
                 let n = self.stack.len();
@@ -201,69 +252,75 @@ impl Vm {
                 self.stack.swap(n - 1, n - 2);
             }
             OpCode::Load => {
-                let idx = instr.operand.unwrap_or(0.0) as usize;
-                if idx >= self.memory.len() {
-                    return Err(HaltReason::InvalidInstruction(format!("LOAD: index {} out of range", idx)));
-                }
-                self.stack.push(self.memory[idx]);
+                let idx = index(instr.operand, self.memory.len(), instr.opcode)?;
+                self.push(self.memory[idx])?;
             }
             OpCode::Store => {
-                let idx = self.stack.pop().ok_or(HaltReason::StackUnderflow)? as usize;
-                let v = self.stack.pop().ok_or(HaltReason::StackUnderflow)?;
-                if idx < self.memory.len() {
-                    self.memory[idx] = v;
-                }
+                let idx = self.pop()?;
+                let v = self.pop()?;
+                let idx = index(Some(idx), self.memory.len(), instr.opcode)?;
+                self.memory[idx] = v;
             }
 
             // ── Arithmetic ──────────────────────
             OpCode::Add => self.binary_op(|a, b| a + b)?,
             OpCode::Sub => self.binary_op(|a, b| a - b)?,
             OpCode::Mul => self.binary_op(|a, b| a * b)?,
-            OpCode::Div => {
-                let b = self.stack.pop().ok_or(HaltReason::StackUnderflow)?;
-                let a = self.stack.pop().ok_or(HaltReason::StackUnderflow)?;
+            OpCode::Div | OpCode::Mod => {
+                let b = self.pop()?;
+                let a = self.pop()?;
                 if b == 0.0 {
                     return Err(HaltReason::DivisionByZero);
                 }
-                self.stack.push(a / b);
+                self.stack.push(if instr.opcode == OpCode::Div {
+                    a / b
+                } else {
+                    a % b
+                });
             }
-            OpCode::Mod => self.binary_op(|a, b| a % b)?,
             OpCode::Neg => {
                 let v = self.stack.pop().ok_or(HaltReason::StackUnderflow)?;
                 self.stack.push(-v);
             }
 
             // ── Comparison ──────────────────────
-            OpCode::Eq  => self.binary_op(|a, b| if a == b { 1.0 } else { 0.0 })?,
-            OpCode::Ne  => self.binary_op(|a, b| if a != b { 1.0 } else { 0.0 })?,
-            OpCode::Lt  => self.binary_op(|a, b| if a < b  { 1.0 } else { 0.0 })?,
-            OpCode::Le  => self.binary_op(|a, b| if a <= b { 1.0 } else { 0.0 })?,
-            OpCode::Gt  => self.binary_op(|a, b| if a > b  { 1.0 } else { 0.0 })?,
-            OpCode::Ge  => self.binary_op(|a, b| if a >= b { 1.0 } else { 0.0 })?,
+            OpCode::Eq => self.binary_op(|a, b| truth(a, b, |a, b| a == b))?,
+            OpCode::Ne => self.binary_op(|a, b| truth(a, b, |a, b| a != b))?,
+            OpCode::Lt => self.binary_op(|a, b| truth(a, b, |a, b| a < b))?,
+            OpCode::Le => self.binary_op(|a, b| truth(a, b, |a, b| a <= b))?,
+            OpCode::Gt => self.binary_op(|a, b| truth(a, b, |a, b| a > b))?,
+            OpCode::Ge => self.binary_op(|a, b| truth(a, b, |a, b| a >= b))?,
 
             // ── Logic ───────────────────────────
-            OpCode::And => self.binary_op(|a, b| if a != 0.0 && b != 0.0 { 1.0 } else { 0.0 })?,
-            OpCode::Or  => self.binary_op(|a, b| if a != 0.0 || b != 0.0 { 1.0 } else { 0.0 })?,
+            OpCode::And => self.binary_op(|a, b| truth(a, b, |a, b| a != 0.0 && b != 0.0))?,
+            OpCode::Or => self.binary_op(|a, b| truth(a, b, |a, b| a != 0.0 || b != 0.0))?,
             OpCode::Not => {
                 let v = self.stack.pop().ok_or(HaltReason::StackUnderflow)?;
-                self.stack.push(if v == 0.0 { 1.0 } else { 0.0 });
+                self.stack.push(truth(v, v, |v, _| v == 0.0));
             }
 
             // ── Constraint ──────────────────────
             OpCode::Validate => {
                 self.constraint_checks += 1;
                 // Stack: [value, min, max] → push 1 if valid, 0 if not
-                let max  = self.stack.pop().ok_or(HaltReason::StackUnderflow)?;
-                let min  = self.stack.pop().ok_or(HaltReason::StackUnderflow)?;
-                let val  = self.stack.pop().ok_or(HaltReason::StackUnderflow)?;
+                let max = self.stack.pop().ok_or(HaltReason::StackUnderflow)?;
+                let min = self.stack.pop().ok_or(HaltReason::StackUnderflow)?;
+                let val = self.stack.pop().ok_or(HaltReason::StackUnderflow)?;
                 let valid = val >= min && val <= max;
-                if !valid { self.violations += 1; }
-                self.stack.push(if valid { 1.0 } else { 0.0 });
+                if !valid {
+                    self.violations += 1;
+                }
+                self.stack
+                    .push(if val.is_nan() || min.is_nan() || max.is_nan() {
+                        f64::NAN
+                    } else {
+                        f64::from(u8::from(valid))
+                    });
             }
             OpCode::Assert => {
                 self.constraint_checks += 1;
                 let cond = self.stack.pop().ok_or(HaltReason::StackUnderflow)?;
-                if cond == 0.0 {
+                if cond == 0.0 || cond.is_nan() {
                     self.violations += 1;
                     return Err(HaltReason::ConstraintViolation("assertion failed".into()));
                 }
@@ -271,43 +328,61 @@ impl Vm {
             OpCode::Tolerance => {
                 self.constraint_checks += 1;
                 // Stack: [value, expected, tolerance] → push 1 if within tol
-                let tol   = self.stack.pop().ok_or(HaltReason::StackUnderflow)?;
-                let exp   = self.stack.pop().ok_or(HaltReason::StackUnderflow)?;
-                let val   = self.stack.pop().ok_or(HaltReason::StackUnderflow)?;
-                let ok = (val - exp).abs() <= tol;
-                if !ok { self.violations += 1; }
-                self.stack.push(if ok { 1.0 } else { 0.0 });
+                let tol = self.stack.pop().ok_or(HaltReason::StackUnderflow)?;
+                let exp = self.stack.pop().ok_or(HaltReason::StackUnderflow)?;
+                let val = self.stack.pop().ok_or(HaltReason::StackUnderflow)?;
+                let off = (val - exp).abs();
+                let ok = off <= tol;
+                if !ok {
+                    self.violations += 1;
+                }
+                self.stack.push(if off.is_nan() || tol.is_nan() {
+                    f64::NAN
+                } else {
+                    f64::from(u8::from(ok))
+                });
             }
             OpCode::Clamp => {
                 // Stack: [value, min, max] → push clamped value
                 let max = self.stack.pop().ok_or(HaltReason::StackUnderflow)?;
                 let min = self.stack.pop().ok_or(HaltReason::StackUnderflow)?;
                 let val = self.stack.pop().ok_or(HaltReason::StackUnderflow)?;
-                self.stack.push(val.clamp(min, max));
+                // `f64::clamp` panics on NaN or reversed bounds.
+                let clamped = if val.is_nan() || min.is_nan() || max.is_nan() {
+                    f64::NAN
+                } else if min > max {
+                    return Err(HaltReason::InvalidInstruction(format!(
+                        "CLAMP: min {min} is above max {max}"
+                    )));
+                } else {
+                    val.clamp(min, max)
+                };
+                self.stack.push(clamped);
             }
 
             // ── Control flow ────────────────────
             OpCode::Jump => {
-                let target = instr.operand.unwrap_or(0.0) as usize;
-                if target < len {
-                    *pc = target;
+                *pc = index(instr.operand, len, instr.opcode)?;
+                return Ok(true);
+            }
+            OpCode::JumpIf => {
+                let cond = self.pop()?;
+                if cond.is_nan() {
+                    // Neither branch is safe to take.
+                    self.violations += 1;
+                    return Err(HaltReason::ConstraintViolation(
+                        "JUMP_IF on not-a-number".into(),
+                    ));
+                }
+                if cond != 0.0 {
+                    *pc = index(instr.operand, len, instr.opcode)?;
                     return Ok(true);
                 }
             }
-            OpCode::JumpIf => {
-                let cond = self.stack.pop().ok_or(HaltReason::StackUnderflow)?;
-                if cond != 0.0 {
-                    let target = instr.operand.unwrap_or(0.0) as usize;
-                    if target < len {
-                        *pc = target;
-                        return Ok(true);
-                    }
-                }
-            }
             OpCode::Call => {
-                let target = instr.operand.unwrap_or(0.0) as usize;
-                if target >= len {
-                    return Err(HaltReason::InvalidInstruction(format!("CALL: target {} out of range", target)));
+                let target = index(instr.operand, len, instr.opcode)?;
+                if self.call_stack.len() >= self.limits.max_stack_depth {
+                    return Err(HaltReason::StackOverflow);
                 }
                 self.call_stack.push(*pc + 1);
                 *pc = target;
@@ -315,20 +390,32 @@ impl Vm {
             }
             OpCode::Ret => {
                 match self.call_stack.pop() {
-                    Some(ret_pc) => { *pc = ret_pc; return Ok(true); }
+                    Some(ret_pc) => {
+                        *pc = ret_pc;
+                        return Ok(true);
+                    }
                     None => return Ok(false), // top-level return = halt
                 }
             }
             OpCode::Halt => return Ok(false),
 
             // ── I/O (no-op in edge VM — handled at pipeline level) ──
-            OpCode::Input  => {
-                // Push a placeholder zero; real input comes from sensor pipeline.
-                self.stack.push(instr.operand.unwrap_or(0.0));
+            OpCode::Input => {
+                let v = match instr.operand {
+                    Some(v) => v,
+                    None => {
+                        let v = *self.inputs.get(self.inputs_read).ok_or_else(|| {
+                            HaltReason::InvalidInstruction("INPUT: no input left".into())
+                        })?;
+                        self.inputs_read += 1;
+                        v
+                    }
+                };
+                self.push(v)?;
             }
             OpCode::Output => {
-                // Pop and discard; output is captured via result stack.
-                let _ = self.stack.pop();
+                // Pop and discard.
+                self.pop()?;
             }
 
             // ── Extended ────────────────────────
@@ -342,6 +429,18 @@ impl Vm {
         Ok(true)
     }
 
+    fn push(&mut self, v: f64) -> Result<(), HaltReason> {
+        if self.stack.len() >= self.limits.max_stack_depth {
+            return Err(HaltReason::StackOverflow);
+        }
+        self.stack.push(v);
+        Ok(())
+    }
+
+    fn pop(&mut self) -> Result<f64, HaltReason> {
+        self.stack.pop().ok_or(HaltReason::StackUnderflow)
+    }
+
     fn binary_op<F: Fn(f64, f64) -> f64>(&mut self, op: F) -> Result<(), HaltReason> {
         let b = self.stack.pop().ok_or(HaltReason::StackUnderflow)?;
         let a = self.stack.pop().ok_or(HaltReason::StackUnderflow)?;
@@ -349,15 +448,15 @@ impl Vm {
         Ok(())
     }
 
-    /// Push values onto the stack (for injecting sensor data).
+    /// Push values onto the stack (for injecting sensor data). The next run
+    /// starts with them on the stack, and `INPUT` reads them in order.
     pub fn push_inputs(&mut self, values: &[f64]) {
-        for &v in values {
-            self.stack.push(v);
-        }
+        self.inputs.extend_from_slice(values);
+        self.stack.extend_from_slice(values);
     }
 
     /// Drain the stack.
     pub fn drain_stack(&mut self) -> Vec<f64> {
-        self.stack.drain(..).collect()
+        std::mem::take(&mut self.stack)
     }
 }

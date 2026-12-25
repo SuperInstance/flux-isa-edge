@@ -21,12 +21,12 @@
 │                                                  │
 │  ┌──────────────────────────────────────────┐   │
 │  │         Async VM (tokio)                  │   │
-│  │  35 opcodes · cooperative yield · limits  │   │
+│  │  34 opcodes · cooperative yield · limits  │   │
 │  └──────────────────────────────────────────┘   │
 └─────────────────────────────────────────────────┘
 ```
 
-## FLUX ISA — 35 Opcodes
+## FLUX ISA — 34 Opcodes
 
 | Group | Opcodes |
 |-------|---------|
@@ -39,13 +39,27 @@
 | I/O | `INPUT`, `OUTPUT` |
 | Extended | `SYNC`, `NOP` |
 
+## What Fails
+
+A broken sensor gives "not a number" (NaN). No constraint calls that met:
+
+- `ASSERT` fails on 0 and on NaN.
+- Comparisons, `AND`, `OR`, `NOT`, `VALIDATE`, `TOLERANCE` and `CLAMP` give NaN when an input is NaN, so `NOT` cannot turn it into "true". `JUMP_IF` on NaN stops the program.
+- `DIV` and `MOD` by zero, a bad address or jump target, a missing operand, and `CLAMP` with min above max are errors.
+- Infinity is a number, not NaN. `ASSERT` passes on it, and `CLAMP` pulls it to the bound. Use `VALIDATE` to check ranges.
+- `VALIDATE` and `TOLERANCE` push 0 and count a violation without stopping. Check `violations`, not only `success`.
+- In JSON results, NaN and infinity appear as `null`.
+
+Inputs start on the stack, and `INPUT` without an operand reads them in order. The sensor pipeline runs a program that uses `INPUT` again until every reading in the batch has been read.
+
 ## Quick Start
 
 ```bash
 # Build
 cargo build --release
 
-# Run with defaults (port 9090, PLATO at localhost:8080)
+# Run with defaults (port 9090, PLATO at localhost:8080).
+# The sonar pipeline reads simulated data. There is no hardware driver.
 cargo run --release
 
 # Configure via environment
@@ -63,7 +77,7 @@ Execute FLUX bytecode on the async VM.
 ```json
 {
   "bytecode": {
-    "id": "uuid",
+    "id": "00000000-0000-0000-0000-000000000000",
     "instructions": [
       {"opcode": "Push", "operand": 10.0},
       {"opcode": "Push", "operand": 20.0},
@@ -72,21 +86,23 @@ Execute FLUX bytecode on the async VM.
     ]
   },
   "inputs": [],
-  "limits": {"max_steps": 1000000, "max_time_secs": 30.0, "max_stack_depth": 1024}
+  "limits": {"max_steps": 1000000, "max_time": {"secs": 30, "nanos": 0}, "max_stack_depth": 1024}
 }
 ```
+
+`limits` is optional. It can lower the server's limits, not raise them.
 
 ### POST /validate
 Validate a batch of values against [min, max] constraints.
 
 ### GET /status
-Node status: uptime, tiles processed, constraint violations.
+Node status: uptime, tiles processed, constraint violations. These count `/execute` and `/validate` requests only. Sensor batches are logged, not counted.
 
 ### GET /health
 Health check endpoint.
 
 ### WebSocket /stream
-Live sensor data stream.
+A placeholder. It echoes text messages back and sends no sensor data yet.
 
 ## Configuration
 
@@ -101,13 +117,13 @@ Live sensor data stream.
 | `FLUX_MAX_TIME_SECS` | `30.0` | VM timeout per execution |
 | `FLUX_MAX_STACK_DEPTH` | `1024` | Maximum stack depth |
 | `FLUX_BATCH_SIZE` | `64` | Sensor readings per batch |
-| `FLUX_VIOLATION_POLICY` | `log_and_continue` | `log_and_continue` or `halt` |
+| `FLUX_VIOLATION_POLICY` | `log_and_continue` | `log_and_continue` or `halt` (stops the sensor pipeline; the server keeps running). An unknown value means `halt` |
 
 ## Sensor Pipelines
 
 ### Built-in: Sonar
 - **Mackenzie 1981** sound speed equation
-- **Francois-Garrison 1982** absorption model
+- Francois-Garrison 1982 absorption (dB/km, pH 8), checked against a second formula: within 11% from 1 kHz to 1 MHz
 - Physical bounds validation compiled to FLUX bytecode at init
 - Configurable depth, temperature, salinity, frequency
 
@@ -139,7 +155,7 @@ EXPOSE 9090
 CMD ["./target/release/flux-isa-edge"]
 ```
 
-For Jetson with GPU acceleration, use the NVIDIA container runtime:
+There is no GPU code here. To run under the NVIDIA container runtime anyway:
 
 ```bash
 docker run --runtime=nvidia --gpus all -p 9090:9090 flux-isa-edge
@@ -151,14 +167,14 @@ This edge node connects to the Cocapn fleet via PLATO:
 
 1. **Startup**: Sync relevant rooms from PLATO to local cache
 2. **Runtime**: Process sensor data through FLUX constraint pipelines
-3. **Offline**: Operate from cache, queue tiles for later sync
+3. **Offline**: Operate from cache, queue tiles for later sync. The queue is in memory and is lost on restart
 4. **Reporting**: HTTP status endpoint for fleet dashboard
 
 ## Testing
 
 ```bash
-cargo test    # 25 tests — opcodes, VM, sensors, pipeline, cache
-cargo check   # Zero warnings with -D warnings
+cargo test    # opcodes, VM, sensors, pipeline, cache, server, client, random programs
+cargo clippy --all-targets -- -D warnings
 ```
 
 ## License

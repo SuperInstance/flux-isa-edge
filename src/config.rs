@@ -46,22 +46,53 @@ impl Config {
     /// Load config from environment variables (FLUX_ prefix).
     pub fn load_from_env() -> Self {
         let mut config = Config::default();
-        if let Ok(v) = std::env::var("FLUX_NODE_ID") { config.node_id = v; }
-        if let Ok(v) = std::env::var("FLUX_PLATO_URL") { config.plato_url = v; }
-        if let Ok(v) = std::env::var("FLUX_BIND_ADDR") { config.bind_addr = v; }
-        if let Ok(v) = std::env::var("FLUX_PORT") { config.port = v.parse().unwrap_or(9090); }
-        if let Ok(v) = std::env::var("FLUX_SYNC_INTERVAL") { config.sync_interval_secs = v.parse().unwrap_or(300); }
-        if let Ok(v) = std::env::var("FLUX_MAX_STEPS") { config.max_steps = v.parse().unwrap_or(1_000_000); }
-        if let Ok(v) = std::env::var("FLUX_MAX_TIME_SECS") { config.max_time_secs = v.parse().unwrap_or(30.0); }
-        if let Ok(v) = std::env::var("FLUX_MAX_STACK_DEPTH") { config.max_stack_depth = v.parse().unwrap_or(1024); }
-        if let Ok(v) = std::env::var("FLUX_BATCH_SIZE") { config.batch_size = v.parse().unwrap_or(64); }
-        if let Ok(v) = std::env::var("FLUX_VIOLATION_POLICY") { config.violation_policy = v; }
+        if let Ok(v) = std::env::var("FLUX_NODE_ID") {
+            config.node_id = v;
+        }
+        if let Ok(v) = std::env::var("FLUX_PLATO_URL") {
+            config.plato_url = v;
+        }
+        if let Ok(v) = std::env::var("FLUX_BIND_ADDR") {
+            config.bind_addr = v;
+        }
+        number("FLUX_PORT", &mut config.port);
+        number("FLUX_SYNC_INTERVAL", &mut config.sync_interval_secs);
+        number("FLUX_MAX_STEPS", &mut config.max_steps);
+        let default_time = config.max_time_secs;
+        number("FLUX_MAX_TIME_SECS", &mut config.max_time_secs);
+        // `Duration::from_secs_f64` panics on negative, NaN or huge values.
+        if !(0.0..=1e9).contains(&config.max_time_secs) {
+            tracing::warn!("FLUX_MAX_TIME_SECS out of range, using {default_time}");
+            config.max_time_secs = default_time;
+        }
+        number("FLUX_MAX_STACK_DEPTH", &mut config.max_stack_depth);
+        number("FLUX_BATCH_SIZE", &mut config.batch_size);
+        if let Ok(v) = std::env::var("FLUX_VIOLATION_POLICY") {
+            config.violation_policy = match v.to_ascii_lowercase().as_str() {
+                "log_and_continue" => "log_and_continue".into(),
+                "halt" => "halt".into(),
+                _ => {
+                    tracing::warn!("unknown FLUX_VIOLATION_POLICY, using halt");
+                    "halt".into()
+                }
+            };
+        }
         config
     }
 
     /// Load config: tries environment variables (with defaults).
     pub fn load() -> Self {
         Config::load_from_env()
+    }
+}
+
+/// Read a number from the environment. A bad one is reported, not used.
+fn number<T: std::str::FromStr>(name: &str, value: &mut T) {
+    if let Ok(text) = std::env::var(name) {
+        match text.parse() {
+            Ok(parsed) => *value = parsed,
+            Err(_) => tracing::warn!("{name} is not a valid number, using the default"),
+        }
     }
 }
 
