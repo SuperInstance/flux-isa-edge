@@ -104,6 +104,15 @@ Execute FLUX bytecode on the async VM.
 
 `limits` is optional. It can lower the server's limits, not raise them.
 
+### POST /execute/sealed
+The body is a sealed program, as bytes. It runs with the server's limits and no inputs. Anything else is answered with 400 and the reason.
+
+```bash
+curl --data-binary @program.sealed http://127.0.0.1:9090/execute/sealed
+```
+
+The five FLUX versions use the same numbers for different things. The envelope says which version a program is for. `flux_isa_edge::envelope` has `seal` and `open`. The CRC in it finds accidents, not attackers. [The specification](https://github.com/SuperInstance/flux-isa/blob/main/docs/ENVELOPE.md).
+
 ### POST /validate
 Validate a batch of values against [min, max] constraints.
 

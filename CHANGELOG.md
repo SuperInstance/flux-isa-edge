@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.0
+
+- New `envelope::seal` and `envelope::open`: an envelope that says which FLUX version a program is for. A sealed program for another version, or a damaged one, is refused.
+- New `POST /execute/sealed`: the body is a sealed program. `/execute` is unchanged.
+
 ## 0.3.0
 
 - The licence is MIT everywhere. `LICENSE` already said so; `Cargo.toml` and the README said Apache-2.0.

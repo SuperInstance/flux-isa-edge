@@ -1,6 +1,8 @@
-use crate::bytecode::Bytecode;
+use crate::bytecode::{Bytecode, ExecutionResult};
+use crate::envelope;
 use crate::vm::{ExecutionLimits, Vm};
 use axum::{
+    body::Bytes,
     extract::{
         ws::{Message, WebSocket},
         Request, State, WebSocketUpgrade,
@@ -76,6 +78,7 @@ pub struct HealthResponse {
 pub fn build_router(state: AppState) -> Router {
     Router::new()
         .route("/execute", post(execute_handler))
+        .route("/execute/sealed", post(execute_sealed_handler))
         .route("/validate", post(validate_handler))
         .route("/status", get(status_handler))
         .route("/health", get(health_handler))
@@ -127,7 +130,24 @@ async fn execute_handler(
     let mut vm = Vm::new(limits);
     vm.push_inputs(&req.inputs);
 
-    let result = vm.execute(&req.bytecode).await;
+    Json(run(&state, vm, &req.bytecode).await)
+}
+
+/// POST /execute/sealed: the body is a sealed program (see [`crate::envelope`]).
+/// It runs with the server's limits and no inputs.
+async fn execute_sealed_handler(State(state): State<SharedState>, body: Bytes) -> Response {
+    match envelope::open(&body) {
+        Ok(program) => {
+            let vm = Vm::new(state.vm_limits.clone());
+            Json(run(&state, vm, &program).await).into_response()
+        }
+        Err(why) => (StatusCode::BAD_REQUEST, why.to_string()).into_response(),
+    }
+}
+
+/// Run a program and count it for `/status`.
+async fn run(state: &AppState, mut vm: Vm, program: &Bytecode) -> ExecutionResult {
+    let result = vm.execute(program).await;
 
     {
         let mut tp = state.tiles_processed.write().await;
@@ -138,7 +158,7 @@ async fn execute_handler(
         *cv += result.violations;
     }
 
-    Json(result)
+    result
 }
 
 async fn validate_handler(
