@@ -1,5 +1,6 @@
 pub mod bytecode;
 pub mod config;
+pub mod envelope;
 pub mod instruction;
 pub mod opcode;
 pub mod plato;
